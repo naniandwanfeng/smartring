@@ -1,0 +1,114 @@
+/**
+ * 野火 F103 指南者（STM32F103VET6）蜂鸣器
+ * 蜂鸣器：PA8，高电平响、低电平停
+ * 【修改】功能改为“三短、三长、三短”（SOS 节奏），只循环 1 组后停止。
+ * 库：STM32F10x 标准外设库（Keil MDK / μVision5）
+ */
+
+#include "stm32f10x.h"
+
+#define BEEP_PORT      GPIOA
+#define BEEP_CLK       RCC_APB2Periph_GPIOA
+#define BEEP_PIN       GPIO_Pin_8
+#define BEEP_ON()      GPIO_SetBits(BEEP_PORT, BEEP_PIN)
+#define BEEP_OFF()     GPIO_ResetBits(BEEP_PORT, BEEP_PIN)
+
+/* ===== 时序参数，可自行调整 ===== */
+#define BEEP_LOOP_TIMES    1U     /* 【修改】循环组数：改为 1 组（三短三长三短） */
+#define BEEP_SHORT_MS      120U   /* 短鸣时长 */
+#define BEEP_LONG_MS       500U   /* 长鸣时长 */
+#define BEEP_GAP_MS        150U   /* 每声之间的间隔 */
+#define BEEP_ROUND_GAP_MS  800U   /* 组间间隔（循环 1 组时不会用到） */
+
+/* 【修改处 1】新增：用数组描述新的鸣叫序列，替代原来的“短、短、长”固定写法 */
+static const uint32_t beep_pattern[] =
+{
+    BEEP_SHORT_MS, BEEP_SHORT_MS, BEEP_SHORT_MS,   /* 三短 */
+    BEEP_LONG_MS,  BEEP_LONG_MS,  BEEP_LONG_MS,    /* 三长 */
+    BEEP_SHORT_MS, BEEP_SHORT_MS, BEEP_SHORT_MS    /* 三短 */
+};
+#define BEEP_PATTERN_LEN  (sizeof(beep_pattern) / sizeof(beep_pattern[0]))
+
+/**
+ * @brief  毫秒级延时（查询 SysTick，不占用中断，避免与工程里的 delay.c 冲突）
+ * @note   SystemCoreClock 由 system_stm32f10x.c 中的 SystemInit() 设置，默认 72MHz
+ */
+static void Delay_ms(uint32_t ms)
+{
+    while (ms > 0U)
+    {
+        /* 每次最多 100ms，保证重装值不超过 24 位 SysTick */
+        uint32_t n = (ms > 100U) ? 100U : ms;
+
+        SysTick->LOAD = (uint32_t)(SystemCoreClock / 1000U * n) - 1U;
+        SysTick->VAL  = 0U;
+        /* 选内核时钟(HCLK)，不开启 SysTick 中断；否则用外部时钟会慢 8 倍 */
+        SysTick->CTRL = SysTick_CTRL_ENABLE_Msk | SysTick_CTRL_CLKSOURCE_Msk;
+
+        while ((SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk) == 0U)
+        {
+            /* 等待计数到 0 */
+        }
+
+        SysTick->CTRL = 0U;
+        ms -= n;
+    }
+}
+
+/** @brief 鸣叫一次：响 on_ms 毫秒后关闭 */
+static void Beep_once(uint32_t on_ms)
+{
+    BEEP_ON();
+    Delay_ms(on_ms);
+    BEEP_OFF();
+}
+
+int main(void)
+{
+    GPIO_InitTypeDef GPIO_InitStructure;
+    uint8_t round;
+    uint8_t i;
+
+    /* SystemInit() 已由启动文件在复位后调用，系统时钟默认 72MHz */
+
+    /* 1. 打开 GPIOA 时钟 */
+    RCC_APB2PeriphClockCmd(BEEP_CLK, ENABLE);
+
+    /* 2. PA8 配置为推挽输出 */
+    GPIO_InitStructure.GPIO_Pin   = BEEP_PIN;
+    GPIO_InitStructure.GPIO_Mode  = GPIO_Mode_Out_PP;
+    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
+    GPIO_Init(BEEP_PORT, &GPIO_InitStructure);
+
+    /* 3. 初始状态：关闭蜂鸣器 */
+    BEEP_OFF();
+
+    /* 4. 重复 BEEP_LOOP_TIMES 组 */
+    for (round = 0; round < BEEP_LOOP_TIMES; round++)
+    {
+        /* 【修改处 2】按新序列依次鸣叫 9 声：短×3 → 长×3 → 短×3 */
+        for (i = 0; i < BEEP_PATTERN_LEN; i++)
+        {
+            Beep_once(beep_pattern[i]);
+
+            /* 每两声之间留间隔，最后一声后不留，交给组间延时 */
+            if (i < (BEEP_PATTERN_LEN - 1U))
+            {
+                Delay_ms(BEEP_GAP_MS);
+            }
+        }
+
+        /* 组与组之间停顿；最后一组结束后不再延时 */
+        if (round < (BEEP_LOOP_TIMES - 1U))
+        {
+            Delay_ms(BEEP_ROUND_GAP_MS);
+        }
+    }
+
+    /* 5. 完成后停止，蜂鸣器保持关闭 */
+    BEEP_OFF();
+    while (1)
+    {
+        /* 程序停在这里，不再响 */
+    }
+}
