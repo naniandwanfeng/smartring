@@ -1,23 +1,20 @@
 /**
  * @file    main.c
- * @brief   STM32F103VET6:????(EXTI)???? RGB ??? + ???
+ * @brief   STM32F103VET6 ????:USART1 ???? + ????/??? + ????
  * @target  Keil uVision5 (ARMCC / ARMCLANG)
  * @note    ??????,????????
  *
- * ??????(????????):
- *   PA0  -> KEY1,?? EXTI0
- *   PC13 -> KEY2,?? EXTI13
- *   PB0 / PB1 / PB5 -> RGB LED ? R / G / B(??,?????)
- *   PA8             -> ???(????)
+ * ??????
+ *   1. ???????????(???? USART1 ??,????????????)?
+ *   2. ????:??? 300ms + ???? 300ms,?????????????
+ *   3. ???????????????,????????????
  *
- * ????:
- *   EXTI0  :PA0 ???????,?? LED ????? / ?
- *   EXTI13 :PC13 ???????,?????? / ?
- *   SysTick:1ms ??,?????????
- *
- * ??:
- *   ???? = ???(???????),????? EXTI ??????
- *   ?????????? 20ms ??,???????????,??? ISR ???????
+ * ??(?????):
+ *   USART1 TX/RX : PA9 / PA10,115200-8N1,??? CH340G
+ *   KEY1 / EXTI0 : PA0   ???? RGB ????? / ?
+ *   KEY2 / EXTI13: PC13  ???????? / ?
+ *   RGB LED      : PB0 / PB1 / PB5(??,?????)
+ *   ???       : PA8(????)
  */
 
 /* STM32F103VET6 ?????(HD)??;? Keil ???????????? */
@@ -29,41 +26,27 @@
 
 /* ================= ???? ================= */
 
-/* ??????????:???? 1(???) */
-#define KEY_ON_LEVEL        1u
+#define USART1_BAUD         115200u
+#define KEY_DEBOUNCE_MS     5u                  /* ????(ms) */
+#define LED_DELAY_MS        500u                /* ????????(ms) */
 
-/* ??????(ms) */
-#define KEY_DEBOUNCE_MS     20u
+#define LED_ON_LEVEL        0u                  /* 0=?????(??) */
+#define BEEP_ON_LEVEL       1u                  /* 1=???? */
 
-/* LED ????:0 = ???(?????),1 = ???(?????) */
-#define LED_ON_LEVEL        0u
-
-/* ???????:1 = ????,0 = ???? */
-#define BEEP_ON_LEVEL       1u
-
-/* ?????????????(ms) */
-#define LED_DELAY_MS        500u
+#define NVIC_ENABLE_IRQ(IRQn) \
+    (NVIC->ISER[(uint32_t)(IRQn) >> 5] |= (1u << ((uint32_t)(IRQn) & 0x1Fu)))
 
 /* ================= ???? ================= */
 
-/* ??? EXTI */
-#define KEY1_PORT           GPIOA
-#define KEY1_MASK           (1u << 0)       /* PA0 -> EXTI0 */
-#define KEY2_PORT           GPIOC
-#define KEY2_MASK           (1u << 13)      /* PC13 -> EXTI13 */
+#define KEY1_MASK           (1u << 0)           /* PA0 -> EXTI0 */
+#define KEY2_MASK           (1u << 13)          /* PC13 -> EXTI13 */
 
-/* LED */
-#define LED_R_MASK          (1u << 0)       /* PB0 */
-#define LED_G_MASK          (1u << 1)       /* PB1 */
-#define LED_B_MASK          (1u << 5)       /* PB5 */
+#define LED_R_MASK          (1u << 0)           /* PB0 */
+#define LED_G_MASK          (1u << 1)           /* PB1 */
+#define LED_B_MASK          (1u << 5)           /* PB5 */
 #define LED_MASK_ALL        (LED_R_MASK | LED_G_MASK | LED_B_MASK)
 
-/* ??? */
-#define BEEP_PIN_MASK       (1u << 8)       /* PA8 */
-
-/* NVIC ???(???? IRQn > 31 ???) */
-#define NVIC_ENABLE_IRQ(IRQn) \
-    (NVIC->ISER[(uint32_t)(IRQn) >> 5] |= (1u << ((uint32_t)(IRQn) & 0x1Fu)))
+#define BEEP_PIN_MASK       (1u << 8)           /* PA8 */
 
 /* ????:bit2=R, bit1=G, bit0=B */
 static const uint8_t SevenColorBits[7] =
@@ -80,60 +63,155 @@ static const uint8_t SevenColorBits[7] =
 /* ================= ???? ================= */
 
 static volatile uint32_t g_u32Tick        = 0u;
-static volatile uint8_t  g_ledKeyFlag     = 0u;   /* EXTI0 ???? */
-static volatile uint8_t  g_beepKeyFlag    = 0u;   /* EXTI13 ???? */
-static volatile uint32_t g_ledKeyLastMs   = 0u;   /* ?? LED ????,???? */
-static volatile uint32_t g_beepKeyLastMs  = 0u;   /* ?????????,???? */
+static volatile uint32_t g_ledKeyLastMs   = 0u;
+static volatile uint32_t g_beepKeyLastMs  = 0u;
+static volatile uint8_t  s_beepOn         = 0u;
+static volatile uint8_t  s_ledCycleOn     = 0u;
+static volatile uint8_t  s_ledIndex       = 0u;
+static volatile uint32_t s_ledNextMs      = 0u;
 
-static uint8_t  s_ledCycleOn = 0u;               /* ???????? */
-static uint8_t  s_ledIndex   = 0u;
-static uint32_t s_ledNextMs  = 0u;
+/* ???????????? */
+static void LED_Cycle_Set(uint8_t u8On);
+static void BEEP_SetOn(uint8_t u8On);
 
-/* ================= ?????? ================= */
-
-/**
- * @brief  SysTick 1ms ??:??????
- */
-void SysTick_Handler(void)
-{
-    g_u32Tick++;
-}
+/* ================= ???? ================= */
 
 static uint32_t Millis(void)
 {
     return g_u32Tick;
 }
 
-/**
- * @brief  EXTI0 ??:PA0(KEY1) ??,?? LED ????
- */
-void EXTI0_IRQHandler(void)
+void SysTick_Handler(void)
 {
-    if ((EXTI->PR & (1u << 0)) != 0u)
-    {
-        EXTI->PR = (1u << 0);                 /* ?????:? 1 ?? */
+    g_u32Tick++;
+}
 
-        if ((Millis() - g_ledKeyLastMs) >= KEY_DEBOUNCE_MS)
-        {
-            g_ledKeyLastMs = Millis();
-            g_ledKeyFlag   = 1u;              /* ??????? */
-        }
+static void Delay_ms(uint32_t u32Ms)
+{
+    uint32_t u32Start = g_u32Tick;
+    while ((g_u32Tick - u32Start) < u32Ms)
+    {
+    }
+}
+
+/* ================= ?????? ================= */
+
+static void USART1_SendByte(uint8_t u8Data)
+{
+    while ((USART1->SR & USART_SR_TXE) == 0u)
+    {
+    }
+    USART1->DR = u8Data;
+}
+
+static void USART1_SendString(const char *pStr)
+{
+    while (*pStr != '\0')
+    {
+        USART1_SendByte((uint8_t)(*pStr));
+        pStr++;
+    }
+}
+
+/* ================= ?????? ================= */
+
+/**
+ * @brief  ???????/???????,???????
+ */
+static void USART1_Command(uint8_t u8Data)
+{
+    uint8_t cmd = u8Data;
+
+    if ((u8Data >= (uint8_t)'0') && (u8Data <= (uint8_t)'9'))
+    {
+        cmd = (uint8_t)(u8Data - (uint8_t)'0');
+    }
+
+    switch (cmd)
+    {
+        case 1u:
+            LED_Cycle_Set(1u);
+            USART1_SendString("\r\n[OK] LED cycle ON\r\n");
+            break;
+
+        case 2u:
+            LED_Cycle_Set(0u);
+            USART1_SendString("\r\n[OK] LED OFF\r\n");
+            break;
+
+        case 3u:
+            s_beepOn = 1u;
+            BEEP_SetOn(s_beepOn);
+            USART1_SendString("\r\n[OK] BEEP ON\r\n");
+            break;
+
+        case 4u:
+            s_beepOn = 0u;
+            BEEP_SetOn(s_beepOn);
+            USART1_SendString("\r\n[OK] BEEP OFF\r\n");
+            break;
+
+        case 0u:
+            LED_Cycle_Set(0u);
+            s_beepOn = 0u;
+            BEEP_SetOn(s_beepOn);
+            USART1_SendString("\r\n[OK] ALL OFF\r\n");
+            break;
+
+        default:
+            USART1_SendString("\r\n[?] unknown cmd\r\n");
+            break;
     }
 }
 
 /**
- * @brief  EXTI15_10 ??:PC13(KEY2) ??,?????
+ * @brief  ????:??????????????
  */
+static void USART1_Poll(void)
+{
+    uint8_t u8Data;
+
+    if ((USART1->SR & USART_SR_RXNE) != 0u)
+    {
+        u8Data = (uint8_t)(USART1->DR & 0xFFu);  /* ? DR ? RXNE/ORE */
+        USART1_SendByte(u8Data);                 /* ????? */
+        USART1_Command(u8Data);                  /* ????? */
+    }
+}
+
+/* ================= ???????? ================= */
+
+void EXTI0_IRQHandler(void)
+{
+    uint32_t now;
+
+    if ((EXTI->PR & (1u << 0)) != 0u)
+    {
+        EXTI->PR = (1u << 0);
+        now = Millis();
+
+        if ((now - g_ledKeyLastMs) >= KEY_DEBOUNCE_MS)
+        {
+            g_ledKeyLastMs = now;
+            LED_Cycle_Set(s_ledCycleOn == 0u ? 1u : 0u);
+        }
+    }
+}
+
 void EXTI15_10_IRQHandler(void)
 {
+    uint32_t now;
+
     if ((EXTI->PR & (1u << 13)) != 0u)
     {
-        EXTI->PR = (1u << 13);                /* ????? */
+        EXTI->PR = (1u << 13);
+        now = Millis();
 
-        if ((Millis() - g_beepKeyLastMs) >= KEY_DEBOUNCE_MS)
+        if ((now - g_beepKeyLastMs) >= KEY_DEBOUNCE_MS)
         {
-            g_beepKeyLastMs = Millis();
-            g_beepKeyFlag   = 1u;
+            g_beepKeyLastMs = now;
+            s_beepOn = (s_beepOn == 0u) ? 1u : 0u;
+            BEEP_SetOn(s_beepOn);
         }
     }
 }
@@ -191,9 +269,6 @@ static void LED_Cycle_Set(uint8_t u8On)
     }
 }
 
-/**
- * @brief  ??????(? SysTick ????,?????)
- */
 static void LED_Task(void)
 {
     uint32_t now;
@@ -239,17 +314,17 @@ static void BEEP_SetOn(uint8_t u8On)
 #endif
 }
 
-/* =================  GPIO ???  ================= */
+/* ================= ????? ================= */
 
 static void LED_GPIO_Init(void)
 {
     RCC->APB2ENR |= RCC_APB2ENR_IOPBEN;
 
-    GPIOB->CRL &= ~(0x0Fu <<  0u);          /* PB0 */
+    GPIOB->CRL &= ~(0x0Fu <<  0u);
     GPIOB->CRL |=  (0x03u <<  0u);
-    GPIOB->CRL &= ~(0x0Fu <<  4u);          /* PB1 */
+    GPIOB->CRL &= ~(0x0Fu <<  4u);
     GPIOB->CRL |=  (0x03u <<  4u);
-    GPIOB->CRL &= ~(0x0Fu << 20u);          /* PB5 */
+    GPIOB->CRL &= ~(0x0Fu << 20u);
     GPIOB->CRL |=  (0x03u << 20u);
 
     LED_AllOff();
@@ -259,7 +334,6 @@ static void BEEP_GPIO_Init(void)
 {
     RCC->APB2ENR |= RCC_APB2ENR_IOPAEN;
 
-    /* PA8 ? CRH,? 0 ?:CNF=00, MODE=11 -> 0x3 */
     GPIOA->CRH &= ~(0x0Fu << 0u);
     GPIOA->CRH |=  (0x03u << 0u);
 
@@ -270,73 +344,89 @@ static void BEEP_GPIO_Init(void)
 #endif
 }
 
-/**
- * @brief  ??? PA0 / PC13 ?????,??? EXTI0 / EXTI13 ?????
- */
 static void KEY_EXTI_Init(void)
 {
-    /* 1. GPIO ?? + AFIO ?? */
     RCC->APB2ENR |= RCC_APB2ENR_IOPAEN | RCC_APB2ENR_IOPCEN | RCC_APB2ENR_AFIOEN;
 
-    /* 2. PA0 / PC13 ????(???????????) */
     GPIOA->CRL &= ~(0x0Fu << 0u);
-    GPIOA->CRL |=  (0x04u << 0u);                 /* CNF=01, MODE=00 */
+    GPIOA->CRL |=  (0x04u << 0u);
 
     GPIOC->CRH &= ~(0x0Fu << ((13u - 8u) * 4u));
     GPIOC->CRH |=  (0x04u << ((13u - 8u) * 4u));
 
-    /* 3. EXTI ?????:EXTI0 -> PA0,EXTI13 -> PC13 */
-    AFIO->EXTICR[0] &= ~(0x000Fu << 0u);          /* ?0:?? A = 0x0 */
-    AFIO->EXTICR[3] &= ~(0x000Fu << 4u);          /* ?13:? EXTICR4 ?? 1 ??? */
-    AFIO->EXTICR[3] |=  (0x0002u << 4u);          /* ?? C = 0x2 */
+    AFIO->EXTICR[0] &= ~(0x000Fu << 0u);
+    AFIO->EXTICR[3] &= ~(0x000Fu << 4u);
+    AFIO->EXTICR[3] |=  (0x0002u << 4u);
 
-    /* 4. EXTI ??:???0??13,?????,?????? */
     EXTI->IMR  |=  (1u << 0) | (1u << 13);
     EXTI->RTSR |=  (1u << 0) | (1u << 13);
     EXTI->FTSR &= ~((1u << 0) | (1u << 13));
     EXTI->PR    =  (1u << 0) | (1u << 13);
 
-    /* 5. NVIC ?? EXTI0 ? EXTI15_10 ?? */
     NVIC_ENABLE_IRQ(EXTI0_IRQn);
     NVIC_ENABLE_IRQ(EXTI15_10_IRQn);
+}
+
+/**
+ * @brief  USART1 ???:PA9/PA10,115200-8N1,????
+ */
+static void USART1_Init(void)
+{
+    RCC->APB2ENR |= RCC_APB2ENR_IOPAEN | RCC_APB2ENR_USART1EN;
+
+    /* PA9(TX): ????;PA10(RX): ???? */
+    GPIOA->CRH &= ~(0x0Fu << 4u);
+    GPIOA->CRH |=  (0x0Bu << 4u);
+    GPIOA->CRH &= ~(0x0Fu << 8u);
+    GPIOA->CRH |=  (0x04u << 8u);
+
+    /* ??????????,??? UE(?????????) */
+    USART1->BRR = (uint16_t)(SystemCoreClock / USART1_BAUD);
+    USART1->CR1 = USART_CR1_TE | USART_CR1_RE;   /* ??? UE */
+    USART1->CR2 = 0u;
+    USART1->CR3 = 0u;
+    USART1->CR1 |= USART_CR1_UE;                 /* ???? USART */
+}
+
+/**
+ * @brief  ????:??? + ????,???????
+ */
+static void Startup_SelfTest(void)
+{
+    LED_SetColor(0x07u);        /* ? */
+    BEEP_SetOn(1u);
+    Delay_ms(300u);
+    LED_AllOff();
+    BEEP_SetOn(0u);
+    Delay_ms(300u);
 }
 
 /* ================= ??? ================= */
 
 int main(void)
 {
-    uint8_t beepOn = 0u;
-
-    SystemInit();                            /* ???????(?? 72MHz) */
-    SysTick_Config(SystemCoreClock / 1000u); /* 1ms SysTick ?? */
+    SystemInit();                            /* 72MHz */
+    SysTick_Config(SystemCoreClock / 1000u); /* 1ms ?? */
 
     LED_GPIO_Init();
     BEEP_GPIO_Init();
     KEY_EXTI_Init();
+    USART1_Init();
 
-    LED_Cycle_Set(0u);      /* ??:?????,RGB ?? */
-    BEEP_SetOn(beepOn);
+    Startup_SelfTest();      /* ?????????????? */
+
+    LED_Cycle_Set(0u);
+    BEEP_SetOn(s_beepOn);
+
+    USART1_SendString("USART1 Ready  1=LED ON  2=LED OFF  3=BEEP ON  4=BEEP OFF  0=ALL OFF\r\n");
 
     while (1)
     {
-        /* ?????????(???) */
-        LED_Task();
-
-        /* ?? EXTI0 ???????:?? LED ???? */
-        if (g_ledKeyFlag != 0u)
-        {
-            g_ledKeyFlag = 0u;
-            LED_Cycle_Set(s_ledCycleOn == 0u ? 1u : 0u);
-        }
-
-        /* ?? EXTI13 ???????:????? */
-        if (g_beepKeyFlag != 0u)
-        {
-            g_beepKeyFlag = 0u;
-            beepOn = (beepOn == 0u) ? 1u : 0u;
-            BEEP_SetOn(beepOn);
-        }
+        LED_Task();       /* ???? */
+        USART1_Poll();    /* ?????? + ?? + ?? */
     }
 }
 
 /********************************* END OF FILE ********************************/
+
+
