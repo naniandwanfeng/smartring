@@ -1,15 +1,14 @@
 /**
  * @file    main.h
- * @brief   STM32F103VET6（野火指南者）寄存器定义 + 串口回响用户配置
+ * @brief   Register definitions + user config for STM32F103VET6
  *
- * 串口回响：PC 发什么，单片机原样发回什么（Echo）。
- * 硬件连接（野火指南者，改板子时改第 2 节宏即可）：
- *   USART1_TX -> PA9
- *   USART1_RX -> PA10
- *   板载 USB 转串口（CH340/PL2303）已连接到 PA9/PA10，接 USB 线即可。
+ * USART1 command control with SysTick 1ms time base, 500ms idle detection:
+ *   '1' -> RGB LED on; '2' -> buzzer on; '0' -> all off.
  *
- * 实现：USART1 接收中断（RXNE），收到 1 字节立刻回发，不依赖标准库/HAL。
- * 用法：Keil 新建 STM32F103VET6 工程，把 main.c + main.h 加入，用 IDE 自带启动文件。
+ * Hardware (Fire "zhinan zhe" board; edit section 2 if your wiring differs):
+ *   USART1_TX -> PA9, USART1_RX -> PA10
+ *   RGB LED   -> PB0(R)/PB1(G)/PB5(B), active low
+ *   Buzzer    -> PA8, active high
  */
 #ifndef __MAIN_H
 #define __MAIN_H
@@ -17,7 +16,7 @@
 #include <stdint.h>
 
 /* ============================================================
- * 1. 寄存器定义（STM32F103xE）
+ * 1. Register definitions (STM32F103xE)
  * ============================================================ */
 #define PERIPH_BASE         0x40000000UL
 #define APB2PERIPH_BASE     (PERIPH_BASE  + 0x00010000UL)
@@ -25,6 +24,7 @@
 
 #define RCC_BASE            (AHBPERIPH_BASE  + 0x00001000UL)  /* 0x40021000 */
 #define GPIOA_BASE          (APB2PERIPH_BASE + 0x00000800UL)  /* 0x40010800 */
+#define GPIOB_BASE          (APB2PERIPH_BASE + 0x00000C00UL)  /* 0x40010C00 */
 #define USART1_BASE         (APB2PERIPH_BASE + 0x00003800UL)  /* 0x40013800 */
 #define NVIC_BASE           0xE000E100UL
 #define SYSTICK_BASE        0xE000E010UL
@@ -53,58 +53,62 @@ typedef struct {
     volatile uint32_t LCKR;
 } GPIO_TypeDef;
 #define GPIOA  ((GPIO_TypeDef *)GPIOA_BASE)
+#define GPIOB  ((GPIO_TypeDef *)GPIOB_BASE)
 
-/** USART1 寄存器（偏移按 F1 系列） */
 typedef struct {
-    volatile uint32_t SR;    /* 0x00 状态寄存器 */
-    volatile uint32_t DR;    /* 0x04 数据寄存器 */
-    volatile uint32_t BRR;   /* 0x08 波特率寄存器 */
-    volatile uint32_t CR1;   /* 0x0C 控制寄存器1 */
-    volatile uint32_t CR2;   /* 0x10 控制寄存器2 */
-    volatile uint32_t CR3;   /* 0x14 控制寄存器3 */
+    volatile uint32_t SR;    /* 0x00 status register */
+    volatile uint32_t DR;    /* 0x04 data register */
+    volatile uint32_t BRR;   /* 0x08 baud rate register */
+    volatile uint32_t CR1;   /* 0x0C control register 1 */
+    volatile uint32_t CR2;   /* 0x10 control register 2 */
+    volatile uint32_t CR3;   /* 0x14 control register 3 */
     volatile uint32_t GTPR;  /* 0x18 */
 } USART_TypeDef;
 #define USART1  ((USART_TypeDef *)USART1_BASE)
 
-/** NVIC：仅取 ISER（中断使能），USART1 中断号 37 -> ISER[1] bit5 */
+/* NVIC: only ISER is needed. USART1 IRQ=37 -> ISER[1] bit5 */
 typedef struct {
     volatile uint32_t ISER[2];        /* 0xE000E100 */
 } NVIC_TypeDef;
 #define NVIC  ((NVIC_TypeDef *)NVIC_BASE)
 
-/** SysTick：用于 1ms 时基（查询 COUNTFLAG，不产生中断） */
+/* SysTick: 1ms interrupt time base */
 typedef struct {
-    volatile uint32_t CTRL;   /* 0x00 控制状态寄存器 */
-    volatile uint32_t LOAD;   /* 0x04 重装载寄存器 */
-    volatile uint32_t VAL;    /* 0x08 当前值寄存器 */
-    volatile uint32_t CALIB;  /* 0x0C 校准寄存器 */
+    volatile uint32_t CTRL;   /* 0x00 control/status */
+    volatile uint32_t LOAD;   /* 0x04 reload */
+    volatile uint32_t VAL;    /* 0x08 current value */
+    volatile uint32_t CALIB;  /* 0x0C calibration */
 } SysTick_TypeDef;
 #define SysTick  ((SysTick_TypeDef *)SYSTICK_BASE)
 
-/* 系统时钟由 Keil 工程的 system_stm32f10x.c 提供（通常 72MHz） */
+/* System clock provided by system_stm32f10x.c (typically 72MHz) */
 extern uint32_t SystemCoreClock;
 
 /* ============================================================
- * 2. 用户配置区（按你的板子修改这里）
+ * 2. User config (edit for your board)
  * ============================================================ */
-/* 串口波特率：固定 115200，串口助手也要设成 115200-8-N-1（8数据位/1停止位/无校验）。
- * BRR 由 main.c 按当前系统时钟自动计算：
- *   72MHz -> BRR = 72000000/115200 = 625 = 0x271
- *   若实际时钟不同，BRR 会自动跟着变，本宏无需改。 */
 #define ECHO_BAUD           115200UL
 
-/* 一串字符的"结束"判定：距最后一个字符空闲超过该毫秒数，就回显最后那个字符。
- * 用于"手动发送按钮"场景：点一次发送、停顿一下即回显末字符，无需结束符。
- * 若一次发出 "HELLO"（5 字符紧挨着），停顿超过 50ms 后只回显 'O'。
- * 想改判定快慢，改这个值即可（太小可能拆成多次，太大回显延迟明显）。 */
-#define ECHO_IDLE_MS        50U
+/* Response time: execute the last command after this idle time (ms) */
+#define CMD_IDLE_MS         500U
 
 /* USART1 -> GPIOA */
-#define ECHO_TX_PORT_BASE   GPIOA_BASE
 #define ECHO_TX_PIN         9U          /* PA9  = USART1_TX */
 #define ECHO_RX_PIN         10U         /* PA10 = USART1_RX */
 
-/* USART1 中断：IRQ37 -> ISER[1] 的 bit(37-32)=5 */
+/* RGB LED -> GPIOB (Fire board: R=PB0, G=PB1, B=PB5, active low) */
+#define RGB_PORT            GPIOB
+#define LED_R_PIN           0U
+#define LED_G_PIN           1U
+#define LED_B_PIN           5U
+#define RGB_ON_LEVEL        0U          /* 0=active low; set 1 if active high */
+
+/* Buzzer -> GPIOA PA8, active HIGH (confirmed from your abc.c / chuankou.c / ck.c) */
+#define BEEP_PORT           GPIOA
+#define BEEP_PIN            8U          /* PA8 */
+#define BEEP_ON_LEVEL       1U          /* 1=active high; 0=active low */
+
+/* USART1 IRQ37 -> ISER[1] bit(37-32)=5 */
 #define ECHO_USART_IRQ_INDEX 1U
 #define ECHO_USART_IRQ_BIT   5U
 
