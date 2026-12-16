@@ -4,11 +4,13 @@
  *
  * USART1 command control with SysTick 1ms time base, 500ms idle detection:
  *   '1' -> RGB LED on; '2' -> buzzer on; '0' -> all off.
+ * DHT11 temperature/humidity sensor on PE6, printed to USART1 every 2s.
  *
  * Hardware (Fire "zhinan zhe" board; edit section 2 if your wiring differs):
  *   USART1_TX -> PA9, USART1_RX -> PA10
  *   RGB LED   -> PB0(R)/PB1(G)/PB5(B), active low
  *   Buzzer    -> PA8, active high
+ *   DHT11     -> PE6 (VCC 3.3V, GND, DATA PE6 with pull-up)
  */
 #ifndef __MAIN_H
 #define __MAIN_H
@@ -25,9 +27,12 @@
 #define RCC_BASE            (AHBPERIPH_BASE  + 0x00001000UL)  /* 0x40021000 */
 #define GPIOA_BASE          (APB2PERIPH_BASE + 0x00000800UL)  /* 0x40010800 */
 #define GPIOB_BASE          (APB2PERIPH_BASE + 0x00000C00UL)  /* 0x40010C00 */
+#define GPIOE_BASE          (APB2PERIPH_BASE + 0x00001000UL)  /* 0x40011000 */
 #define USART1_BASE         (APB2PERIPH_BASE + 0x00003800UL)  /* 0x40013800 */
 #define NVIC_BASE           0xE000E100UL
 #define SYSTICK_BASE        0xE000E010UL
+#define DWT_BASE            0xE0001000UL
+#define DEMCR_ADDR          0xE000EDFCUL
 
 typedef struct {
     volatile uint32_t CR;
@@ -54,6 +59,7 @@ typedef struct {
 } GPIO_TypeDef;
 #define GPIOA  ((GPIO_TypeDef *)GPIOA_BASE)
 #define GPIOB  ((GPIO_TypeDef *)GPIOB_BASE)
+#define GPIOE  ((GPIO_TypeDef *)GPIOE_BASE)
 
 typedef struct {
     volatile uint32_t SR;    /* 0x00 status register */
@@ -81,6 +87,14 @@ typedef struct {
 } SysTick_TypeDef;
 #define SysTick  ((SysTick_TypeDef *)SYSTICK_BASE)
 
+/* DWT cycle counter: microsecond delay without touching SysTick */
+typedef struct {
+    volatile uint32_t CTRL;    /* 0x00, bit0 = CYCCNTENA */
+    volatile uint32_t CYCCNT;  /* 0x04 */
+} DWT_TypeDef;
+#define DWT        ((DWT_TypeDef *)DWT_BASE)
+#define DEMCR      (*(volatile uint32_t *)DEMCR_ADDR)
+
 /* System clock provided by system_stm32f10x.c (typically 72MHz) */
 extern uint32_t SystemCoreClock;
 
@@ -107,6 +121,12 @@ extern uint32_t SystemCoreClock;
 #define BEEP_PORT           GPIOA
 #define BEEP_PIN            8U          /* PA8 */
 #define BEEP_ON_LEVEL       1U          /* 1=active high; 0=active low */
+
+/* DHT11 -> GPIOE PE6 (DATA). Change these if your wiring differs. */
+#define DHT_PORT            GPIOE
+#define DHT_PIN             6U          /* PE6 */
+#define DHT_APB2EN_BIT      6U          /* IOPEEN in RCC->APB2ENR */
+#define DHT_REPORT_MS       2000U       /* print interval */
 
 /* USART1 IRQ37 -> ISER[1] bit(37-32)=5 */
 #define ECHO_USART_IRQ_INDEX 1U
