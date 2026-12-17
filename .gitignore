@@ -3,11 +3,20 @@ Output/
 Listing/
 
 # Keil project files
+# NOTE: *.uvprojx is the Keil project itself and MUST be committed,
+#       otherwise a GitHub clone cannot be opened or built.
 *.uvopt
-*.uvprojx
+*.uvoptx
 *.uvgui.*
+*.uvguix.*
 *.uvproj.saved_uv4
 *.bak
+
+# Keil / IDE local state (auto-generated, user-specific)
+.vs/
+DebugConfig/
+RTE/
+备份_*/
 
 # Keil generated files
 *.lnp

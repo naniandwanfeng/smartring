@@ -1,0 +1,8 @@
+# Let Git normalize text files, keep binary build artifacts untouched.
+* text=auto
+
+*.hex binary
+*.axf binary
+*.bin binary
+*.o   binary
+*.obj binary

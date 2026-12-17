@@ -27,7 +27,7 @@
 #define RCC_BASE            (AHBPERIPH_BASE  + 0x00001000UL)  /* 0x40021000 */
 #define GPIOA_BASE          (APB2PERIPH_BASE + 0x00000800UL)  /* 0x40010800 */
 #define GPIOB_BASE          (APB2PERIPH_BASE + 0x00000C00UL)  /* 0x40010C00 */
-#define GPIOE_BASE          (APB2PERIPH_BASE + 0x00001000UL)  /* 0x40011000 */
+#define GPIOE_BASE          (APB2PERIPH_BASE + 0x00001800UL)  /* 0x40011800 = GPIOE (0x40011000 is GPIOC) */
 #define USART1_BASE         (APB2PERIPH_BASE + 0x00003800UL)  /* 0x40013800 */
 #define NVIC_BASE           0xE000E100UL
 #define SYSTICK_BASE        0xE000E010UL
@@ -77,6 +77,14 @@ typedef struct {
     volatile uint32_t ISER[2];        /* 0xE000E100 */
 } NVIC_TypeDef;
 #define NVIC  ((NVIC_TypeDef *)NVIC_BASE)
+
+/* Interrupt priority registers: 0xE000E400, one byte per IRQ.
+ * IRQ37 = USART1. STM32F103 implements the upper 4 bits as priority. */
+#define NVIC_IP_BASE  0xE000E400UL
+typedef struct {
+    volatile uint8_t IP[240];
+} NVIC_IP_TypeDef;
+#define NVIC_IP  ((NVIC_IP_TypeDef *)NVIC_IP_BASE)
 
 /* SysTick: 1ms interrupt time base */
 typedef struct {
